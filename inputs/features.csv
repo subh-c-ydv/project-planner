@@ -1,0 +1,8 @@
+id,name,estimate,priority,completion_pct
+F01,User Authentication,13,1,100
+F02,Dashboard UI,20,2,75
+F03,API Integration,40,3,50
+F04,Notification Service,30,4,25
+F05,AI Recommendation Engine,50,5,0
+F06,Payment Gateway,35,6,0
+F07,Mobile Responsive UI,25,7,0

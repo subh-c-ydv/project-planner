@@ -1,0 +1,10 @@
+# Team Settings
+VELOCITY = 60
+TEAM_NAME = TP
+PROJECT_NAME = OneTruth
+
+# Project Timeline
+PROJECT_START = 27-04-2026
+SPRINT_LENGTH_DAYS = 14
+
+# Output
