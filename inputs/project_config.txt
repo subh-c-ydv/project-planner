@@ -2,6 +2,7 @@
 VELOCITY = 60
 TEAM_NAME = TP
 PROJECT_NAME = OneTruth
+TEAM_SIZE = 7.5
 
 # Project Timeline
 PROJECT_START = 27-04-2026

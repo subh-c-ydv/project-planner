@@ -2,43 +2,196 @@ from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.chart import BarChart, LineChart, Reference
 from openpyxl.chart.label import DataLabelList
 
-from src.config import SPRINTS, FEATURES, VELOCITY, TEAM_NAME, PROJECT_NAME, SPRINT_CAPACITY, PROJECT_START_SPRINT
+from src.config import (
+    SPRINTS, FEATURES, VELOCITY, TEAM_NAME, PROJECT_NAME,
+    PROJECT_START_SPRINT, TEAM_SIZE, TEAM_CALENDAR, SPRINT_CAPACITY
+)
 from src.utils import (
     style_header, style_subheader, style_cell, style_total,
     set_col_width, set_row_height, COLOURS
 )
 
+ACTIVE_START = "SprintW1819"
+ACTIVE_PRIORITY_THRESHOLD = 3  # used by project_plan.py for colour coding
 
-def compute_schedule(features, sprints, sprint_capacity, project_start_sprint):
+
+def compute_schedule(features, sprints, project_start_sprint):
+
+    ACTIVE_CAPACITY_SPLIT = 2/3
+    SLOWBURNER_CAPACITY_SPLIT = 1/3
+    ACTIVE_PRIORITY_BANDS = [1, 2, 3]  # sequential — finish P1 before P2 before P3
+
+    active_sprints = [s for s in sprints if s["name"] >= ACTIVE_START]
+
+    # Remaining points per feature factoring in completion %
+    feature_remaining = {}
+    for f in features:
+        completion = f.get("completion_pct", 0)
+        if completion >= 100:
+            feature_remaining[f["id"]] = 0.0
+        else:
+            feature_remaining[f["id"]] = float(f["estimate"]) * (1 - completion / 100)
+
+    feature_start = {}
     schedule = {}
-    remaining = {s["name"]: sprint_capacity.get(s["name"], 0) for s in sprints}
-    active_sprints = [s["name"] for s in sprints if s["name"] >= project_start_sprint]
+    sorted_features = sorted(features, key=lambda f: f["priority"])
 
-    for feature in sorted(features, key=lambda f: f["priority"]):
-        points = feature["estimate"]
-        scheduled = False
-        for sprint_name in active_sprints:
-            if remaining[sprint_name] >= points:
-                remaining[sprint_name] -= points
-                schedule[feature["id"]] = {
-                    "sprint": sprint_name,
-                    "end_date": next(s["end"] for s in sprints if s["name"] == sprint_name)
-                }
-                scheduled = True
-                break
-        if not scheduled:
-            schedule[feature["id"]] = {"sprint": "Unscheduled", "end_date": None}
+    # Mark completed and zero-point features immediately
+    for feature in sorted_features:
+        fid = feature["id"]
+        if feature.get("completion_pct", 0) >= 100:
+            schedule[fid] = {
+                "start_sprint": None,
+                "end_sprint": "Complete",
+                "end_date": None,
+            }
+        elif feature.get("estimate", 0) == 0:
+            first_sprint = next(
+                (s for s in sprints if s["name"] == ACTIVE_START), sprints[0]
+            )
+            schedule[fid] = {
+                "start_sprint": ACTIVE_START,
+                "end_sprint": ACTIVE_START,
+                "end_date": first_sprint["end"],
+            }
 
-    return schedule
+    # Split features into active bands and slow burners
+    active_features = [
+        f for f in sorted_features
+        if f["priority"] in ACTIVE_PRIORITY_BANDS
+        and f["id"] not in schedule
+    ]
+    slowburner_features = [
+        f for f in sorted_features
+        if f["priority"] not in ACTIVE_PRIORITY_BANDS
+        and f["id"] not in schedule
+    ]
+
+    for sprint in active_sprints:
+        sname = sprint["name"]
+        avail = TEAM_CALENDAR.get(sname, 1.0)
+        total_velocity = VELOCITY * avail
+
+        # Check if all active work is done
+        active_remaining = [f for f in active_features if f["id"] not in schedule]
+        all_active_done = len(active_remaining) == 0
+
+        if all_active_done:
+            # Full capacity to slow burners
+            active_velocity = 0
+            slowburner_velocity = total_velocity
+        else:
+            active_velocity = total_velocity * ACTIVE_CAPACITY_SPLIT
+            slowburner_velocity = total_velocity * SLOWBURNER_CAPACITY_SPLIT
+
+        # ── Pass 1: Active work — sequential P1 → P2 → P3 ────
+        if active_velocity > 0:
+            # Find the current active priority band
+            # Only work on the lowest numbered priority that still has work
+            current_band = None
+            for band in ACTIVE_PRIORITY_BANDS:
+                band_features = [
+                    f for f in active_features
+                    if f["priority"] == band and f["id"] not in schedule
+                ]
+                if band_features:
+                    current_band = band
+                    break
+
+            if current_band is not None:
+                band_features = [
+                    f for f in active_features
+                    if f["priority"] == current_band and f["id"] not in schedule
+                ]
+
+                # Weight by estimate within the band
+                weights = {}
+                for f in band_features:
+                    weights[f["id"]] = feature_remaining[f["id"]]
+
+                total_weight = sum(weights.values())
+
+                for f in band_features:
+                    fid = f["id"]
+                    share = weights[fid] / total_weight if total_weight > 0 else 1 / len(band_features)
+                    cap = active_velocity * share
+
+                    if cap <= 0:
+                        continue
+
+                    if fid not in feature_start:
+                        feature_start[fid] = sname
+
+                    work = min(feature_remaining[fid], cap)
+                    feature_remaining[fid] -= work
+
+                    if feature_remaining[fid] <= 0:
+                        schedule[fid] = {
+                            "start_sprint": feature_start[fid],
+                            "end_sprint": sname,
+                            "end_date": sprint["end"],
+                        }
+
+        # ── Pass 2: Slow burners — weighted by priority and estimate ──
+        if slowburner_velocity > 0:
+            in_progress_slow = [
+                f for f in slowburner_features
+                if f["id"] not in schedule
+            ]
+
+            if in_progress_slow:
+                sb_weights = {}
+                for f in in_progress_slow:
+                    priority_inv = 1 / f["priority"]
+                    remaining = feature_remaining[f["id"]]
+                    sb_weights[f["id"]] = priority_inv * remaining
+
+                sb_total_weight = sum(sb_weights.values())
+
+                for f in in_progress_slow:
+                    fid = f["id"]
+                    share = sb_weights[fid] / sb_total_weight if sb_total_weight > 0 else 1 / len(in_progress_slow)
+                    cap = slowburner_velocity * share
+
+                    if cap <= 0:
+                        continue
+
+                    if fid not in feature_start:
+                        feature_start[fid] = sname
+
+                    work = min(feature_remaining[fid], cap)
+                    feature_remaining[fid] -= work
+
+                    if feature_remaining[fid] <= 0:
+                        schedule[fid] = {
+                            "start_sprint": feature_start[fid],
+                            "end_sprint": sname,
+                            "end_date": sprint["end"],
+                        }
+
+    # Mark anything unfinished
+    for feature in features:
+        fid = feature["id"]
+        if fid not in schedule:
+            schedule[fid] = {
+                "start_sprint": feature_start.get(fid),
+                "end_sprint": "Unscheduled",
+                "end_date": None,
+            }
+
+    return schedule, {}
 
 
 def build_dashboard(wb):
     ws = wb.create_sheet("Summary Dashboard")
     ws.sheet_view.showGridLines = False
 
-    schedule = compute_schedule(FEATURES, SPRINTS, SPRINT_CAPACITY, PROJECT_START_SPRINT)
+    schedule, _ = compute_schedule(FEATURES, SPRINTS, PROJECT_START_SPRINT)
 
-    completion_dates = [v["end_date"] for v in schedule.values() if v["end_date"]]
+    completion_dates = [
+        v["end_date"] for v in schedule.values()
+        if v["end_date"] and v["end_sprint"] not in ["Complete", "Unscheduled"]
+    ]
     project_end = max(completion_dates).strftime("%d-%m-%Y") if completion_dates else "TBD"
 
     sorted_features = sorted(FEATURES, key=lambda f: f["priority"])
@@ -57,6 +210,7 @@ def build_dashboard(wb):
     subtitle = ws["A2"]
     subtitle.value = (
         f"Velocity: {VELOCITY} pts/sprint   |   "
+        f"Team Size: {TEAM_SIZE}   |   "
         f"Features: {n}   |   "
         f"Project Start: {PROJECT_START_SPRINT}   |   "
         f"Projected Completion: {project_end}"
@@ -86,12 +240,21 @@ def build_dashboard(wb):
         row = FEAT_DATA_START + i
         sched = schedule[feature["id"]]
         alt = i % 2 == 1
+
+        end_sprint = sched["end_sprint"]
+        if end_sprint == "Complete":
+            end_date_str = "Complete"
+        elif sched["end_date"]:
+            end_date_str = sched["end_date"].strftime("%d-%m-%Y")
+        else:
+            end_date_str = "Unscheduled"
+
         values = [
             feature["id"],
             feature["name"],
             feature["estimate"],
             feature["priority"],
-            sched["end_date"].strftime("%d-%m-%Y") if sched["end_date"] else "Unscheduled",
+            end_date_str,
             feature["completion_pct"],
         ]
         for col, val in enumerate(values, start=1):
@@ -156,24 +319,16 @@ def build_dashboard(wb):
         alt = i % 2 == 1
         feat_row = FEAT_DATA_START + i
 
-        # ID
         style_cell(ws.cell(row=row, column=1, value=feature["id"]), align="center", alt_row=alt)
-
-        # Feature name
         style_cell(ws.cell(row=row, column=2, value=feature["name"]), align="left", alt_row=alt)
-
-        # Estimate
         style_cell(ws.cell(row=row, column=3, value=feature["estimate"]), align="center", alt_row=alt)
 
-        # Completed Effort = Estimate × Completion % ÷ 100
         cell_d = ws.cell(row=row, column=4, value=f"=C{row}*(F{feat_row}/100)")
         style_cell(cell_d, align="center", alt_row=alt)
 
-        # Cumulative Points = running SUM of Completed Effort
         cell_e = ws.cell(row=row, column=5, value=f"=SUM($D${CUM_DATA_START}:D{row})")
         style_cell(cell_e, align="center", alt_row=alt)
 
-        # Cumulative % = Cumulative Points ÷ Total Estimate × 100
         total_est_range = f"$C${CUM_DATA_START}:$C${CUM_DATA_START + n - 1}"
         cell_f = ws.cell(row=row, column=6, value=f"=ROUND(E{row}/SUM({total_est_range})*100,1)")
         style_cell(cell_f, align="center", alt_row=alt)
@@ -182,11 +337,9 @@ def build_dashboard(wb):
 
     CUM_DATA_END = CUM_DATA_START + n - 1
 
-    # ── Totals row ────────────────────────────────────────────
     TOTALS_ROW = CUM_DATA_END + 1
     for col in range(1, 7):
         style_total(ws.cell(row=TOTALS_ROW, column=col))
-
     ws.cell(row=TOTALS_ROW, column=2).value = "TOTAL"
     ws.cell(row=TOTALS_ROW, column=3).value = f"=SUM(C{CUM_DATA_START}:C{CUM_DATA_END})"
     ws.cell(row=TOTALS_ROW, column=4).value = f"=SUM(D{CUM_DATA_START}:D{CUM_DATA_END})"
@@ -219,10 +372,9 @@ def build_dashboard(wb):
     line.series[0].dLbls.showLegendKey = False
     line.series[0].dLbls.showCatName = False
     line.series[0].dLbls.showSerName = False
-
     ws.add_chart(line, f"H{CUM_TITLE_ROW}")
 
     # ── Column Widths ─────────────────────────────────────────
-    col_widths = [8, 32, 10, 16, 18, 14]
+    col_widths = [8, 32, 10, 10, 20, 14]
     for i, width in enumerate(col_widths, start=1):
         set_col_width(ws, i, width)

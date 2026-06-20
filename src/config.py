@@ -24,9 +24,9 @@ def load_features(path):
     with open(path) as f:
         reader = csv.DictReader(f)
         for row in reader:
-            row["estimate"] = int(row["estimate"])
-            row["priority"] = int(row["priority"])
-            row["completion_pct"] = int(row["completion_pct"])
+            row["estimate"] = int(float(row["estimate"]))
+            row["priority"] = int(float(row["priority"]))
+            row["completion_pct"] = int(float(row["completion_pct"]))
             features.append(row)
     return features
 
@@ -52,6 +52,7 @@ _cfg = parse_config(CONFIG_PATH)
 VELOCITY = int(_cfg["VELOCITY"])
 TEAM_NAME = _cfg["TEAM_NAME"]
 PROJECT_NAME = _cfg["PROJECT_NAME"]
+TEAM_SIZE = float(_cfg["TEAM_SIZE"])
 
 # ── Project Timeline ──────────────────────────────────────────
 _project_start = date(*(int(x) for x in reversed(_cfg["PROJECT_START"].split("-"))))
@@ -82,7 +83,7 @@ PROJECT_START_SPRINT = next(
 TEAM_CALENDAR = load_team_calendar(TEAM_CALENDAR_PATH)
 
 SPRINT_CAPACITY = {
-    s["name"]: int(VELOCITY * TEAM_CALENDAR.get(s["name"], 1.0))
+    s["name"]: VELOCITY * TEAM_CALENDAR.get(s["name"], 1.0)
     for s in SPRINTS
 }
 
