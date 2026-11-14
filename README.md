@@ -34,3 +34,7 @@ Output lands in `outputs/Project_HLE_And_Plan_TeamName_ProjectName.xlsx`
 
 - Python 3.9+
 - openpyxl
+
+## Licence
+
+This project is released under the [MIT Licence](LICENSE).
